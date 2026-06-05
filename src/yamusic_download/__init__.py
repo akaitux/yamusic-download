@@ -36,6 +36,11 @@ class UuidPlaylistRef:
 
 
 @dataclass(frozen=True)
+class AlbumRef:
+    album_id: str
+
+
+@dataclass(frozen=True)
 class TrackSelection:
     playlist_index: int
     track: Any
@@ -82,10 +87,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="yamusic-download",
-        description="Download Yandex Music tracks or playlists.",
+        description="Download Yandex Music tracks, albums, or playlists.",
         epilog="Commands: login, download. The download command is optional: yamusic-download URL DIR.",
     )
-    parser.add_argument("source_url", nargs="?", help="track/playlist URL, owner:kind, or track:<id>")
+    parser.add_argument("source_url", nargs="?", help="track/album/playlist URL, owner:kind, or track:<id>")
     parser.add_argument("output_dir", nargs="?", type=Path, help="directory for downloaded audio files")
     add_common_args(parser)
     add_download_options(parser)
@@ -102,7 +107,7 @@ def build_login_parser() -> argparse.ArgumentParser:
 def build_download_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="yamusic-download download")
     add_common_args(parser)
-    parser.add_argument("source_url", nargs="?", help="track/playlist URL, owner:kind, or track:<id>")
+    parser.add_argument("source_url", nargs="?", help="track/album/playlist URL, owner:kind, or track:<id>")
     parser.add_argument("output_dir", nargs="?", type=Path, help="directory for downloaded audio files")
     add_download_options(parser)
     return parser
@@ -145,6 +150,11 @@ def add_download_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="fail instead of falling back when the requested codec is unavailable",
     )
+    parser.add_argument(
+        "--album-track-filenames",
+        action="store_true",
+        help="for album downloads, name files as 01 - Title.ext instead of Artist - Title.ext",
+    )
     parser.add_argument("--overwrite", action="store_true", help="overwrite existing audio files")
 
 
@@ -184,6 +194,27 @@ def download(args: argparse.Namespace) -> None:
         download_track(args, TrackSelection(playlist_index=1, track=tracks[0]), include_index=False)
         return
 
+    album_ref = parse_album_ref(args.source_url)
+    if album_ref is not None:
+        if args.track_range:
+            raise ValueError("--range can be used only with playlists")
+        album = client.albums_with_tracks(album_ref.album_id)
+        if album is None:
+            raise ValueError("album was not found or is not accessible")
+
+        album_tracks = select_album_tracks(album)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Album: {album.title or album.id} ({len(album_tracks)} tracks)")
+
+        for selection in album_tracks:
+            download_track(
+                args,
+                selection,
+                include_index=True,
+                numbered_filename=args.album_track_filenames,
+            )
+        return
+
     playlist_ref = parse_playlist_ref(args.source_url)
     if isinstance(playlist_ref, UuidPlaylistRef):
         playlist = client.playlist(playlist_ref.uuid)
@@ -207,9 +238,19 @@ def download(args: argparse.Namespace) -> None:
         download_track(args, selection, include_index=True)
 
 
-def download_track(args: argparse.Namespace, selection: TrackSelection, include_index: bool) -> None:
+def download_track(
+    args: argparse.Namespace,
+    selection: TrackSelection,
+    include_index: bool,
+    numbered_filename: bool = False,
+) -> None:
     info = best_download_info(selection.track, args.codec, args.strict_codec)
-    target = unique_target(args.output_dir, build_filename(selection.track, info.codec), args.overwrite)
+    filename = build_filename(
+        selection.track,
+        info.codec,
+        track_number=selection.playlist_index if numbered_filename else None,
+    )
+    target = unique_target(args.output_dir, filename, args.overwrite)
     if target.exists() and not args.overwrite:
         print(f"Skip existing: {target.name}")
         return
@@ -238,7 +279,7 @@ def resolve_token(args: argparse.Namespace) -> str:
 
 
 def parse_playlist_ref(value: str) -> PlaylistRef | UuidPlaylistRef:
-    if re.fullmatch(r"[^:/?#]+:\d+", value) and not value.startswith("track:"):
+    if re.fullmatch(r"[^:/?#]+:\d+", value) and not value.startswith(("track:", "album:")):
         owner, kind = value.split(":", 1)
         return PlaylistRef(owner=owner, kind=int(kind))
 
@@ -251,8 +292,23 @@ def parse_playlist_ref(value: str) -> PlaylistRef | UuidPlaylistRef:
 
     raise ValueError(
         "expected URL like https://music.yandex.ru/users/<owner>/playlists/<kind>, "
-        "https://music.yandex.ru/playlists/<uuid>, or owner:kind"
+        "https://music.yandex.ru/playlists/<uuid>, https://music.yandex.ru/album/<album_id>, "
+        "or owner:kind"
     )
+
+
+def parse_album_ref(value: str) -> AlbumRef | None:
+    if value.startswith("album:"):
+        album_id = value.removeprefix("album:")
+        if album_id:
+            return AlbumRef(album_id=album_id)
+
+    parsed = urlparse(value)
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) >= 2 and parts[0] == "album" and (len(parts) == 2 or parts[2] != "track"):
+        return AlbumRef(album_id=parts[1])
+
+    return None
 
 
 def parse_track_id(value: str) -> str | None:
@@ -287,6 +343,15 @@ def select_playlist_tracks(tracks: list[Any], track_range: str | None) -> list[T
         TrackSelection(playlist_index=index, track=track)
         for index, track in enumerate(tracks[start:stop], start=start + 1)
     ]
+
+
+def select_album_tracks(album: Any) -> list[TrackSelection]:
+    tracks = [
+        track
+        for volume in album.volumes or []
+        for track in volume
+    ]
+    return [TrackSelection(playlist_index=index, track=track) for index, track in enumerate(tracks, start=1)]
 
 
 def parse_track_range(value: str, total: int) -> tuple[int, int]:
@@ -361,8 +426,11 @@ def best_available_download_info(track: Any, infos: list[Any]) -> Any:
     raise ValueError(f"download is unavailable for {display_track(track)}")
 
 
-def build_filename(track: Any, codec: str) -> str:
+def build_filename(track: Any, codec: str, track_number: int | None = None) -> str:
     extension = CODEC_EXTENSIONS.get(codec, f".{sanitize_filename(codec).lower()}")
+    if track_number is not None:
+        title = track.title or str(track.id)
+        return f"{track_number:02d} - {sanitize_filename(title)}{extension}"
     return f"{sanitize_filename(display_track(track))}{extension}"
 
 

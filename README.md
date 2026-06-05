@@ -1,6 +1,6 @@
 # yamusic-download
 
-CLI-приложение для скачивания треков и плейлистов Яндекс Музыки.
+CLI-приложение для скачивания треков, альбомов и плейлистов Яндекс Музыки.
 
 Использует `yandex-music==3.0.0` для авторизации, чтения плейлистов, выбора доступных вариантов скачивания и скачивания аудио. Метаданные и обложка записываются через `mutagen` на основе данных, полученных из `yandex-music`: ID3 для mp3 и Vorbis/Picture для flac.
 
@@ -56,6 +56,19 @@ UV_CACHE_DIR=/tmp/uv-cache uv run yamusic-download --range -50: "<playlist>" ./d
 
 Диапазон 1-based, правая граница включительно: `1:50` скачивает с 1 по 50 трек, `-50:` скачивает последние 50 треков.
 
+Альбом целиком:
+
+```bash
+UV_CACHE_DIR=/tmp/uv-cache uv run yamusic-download "https://music.yandex.ru/album/<album_id>" ./downloads
+UV_CACHE_DIR=/tmp/uv-cache uv run yamusic-download "album:<album_id>" ./downloads
+```
+
+По умолчанию треки альбома сохраняются в формате `Исполнитель - Название.ext`. Чтобы для альбомов использовать формат `01 - Название.ext`, передайте `--album-track-filenames`:
+
+```bash
+UV_CACHE_DIR=/tmp/uv-cache uv run yamusic-download --album-track-filenames "https://music.yandex.ru/album/<album_id>" ./downloads
+```
+
 Одиночный трек:
 
 ```bash
@@ -67,7 +80,7 @@ UV_CACHE_DIR=/tmp/uv-cache uv run yamusic-download "track:<track_id>:<album_id>"
 
 `--codec flac` работает как предпочтение: если flac недоступен, приложение скачает лучший доступный вариант и напечатает предупреждение. Для строгого режима используйте `--strict-codec`.
 
-Имена файлов имеют формат `Исполнитель - Название.ext`, без добавленного номера трека. Если такой файл уже есть, он пропускается; используйте `--overwrite`, чтобы перезаписать его.
+Имена файлов имеют формат `Исполнитель - Название.ext`, без добавленного номера трека. Исключение включается только для альбомов через `--album-track-filenames`. Если такой файл уже есть, он пропускается; используйте `--overwrite`, чтобы перезаписать его.
 
 Полезные опции:
 
@@ -76,6 +89,7 @@ uv run yamusic-download --no-tags "<playlist>" ./downloads
 uv run yamusic-download --overwrite "<playlist>" ./downloads
 uv run yamusic-download --cover-size 600x600 "<playlist>" ./downloads
 uv run yamusic-download --range 10:20 "<playlist>" ./downloads
+uv run yamusic-download --album-track-filenames "<album>" ./downloads
 uv run yamusic-download --codec mp3 "<playlist>" ./downloads
 uv run yamusic-download --codec flac "<playlist>" ./downloads
 uv run yamusic-download --codec flac --strict-codec "<playlist>" ./downloads
